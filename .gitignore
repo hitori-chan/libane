@@ -1,0 +1,10 @@
+*.o
+*.a
+*.so
+*.so.*
+*.pc
+/test/test
+/test/test-san
+/macos/anehwx
+__pycache__/
+.ruff_cache/
