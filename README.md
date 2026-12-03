@@ -138,7 +138,7 @@ y = sess.run(None, {"x": x})
 
 ## The engine's buffers
 
-The engine computes in float16. An input or output of shape `(…, w)` is `prod(shape[:-1])` rows of `w` float16 values, each row starting `size / rows` bytes after the last; the rest of a row is padding, zero on input. The Python wrapper and the provider do this layout; a C caller does it itself.
+The engine computes in float16. An input or output of shape `(…, w)` is `prod(shape[:-1])` rows of `w` float16 values, each row rounded up to 64 bytes and the whole up to a 16 KiB page; the padding is zero on input. The Python wrapper and the provider do this layout; a C caller does it itself.
 
 ## Tests and lint
 

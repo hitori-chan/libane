@@ -13,8 +13,8 @@ The metadata (a path or a dict) names the program's inputs and outputs and gives
 An entry with an "index" key takes the buffer of that index in the program; the others take the
 remaining buffers in the order of their index. The engine computes in float16: inputs of any
 dtype are cast to it and outputs come back as float16 ("dtype" records the model's own). A buffer
-holds the array's prod(shape[:-1]) rows of shape[-1] values, each row size / rows bytes after the
-last; the padding at a row's end stays zero.
+holds the array's prod(shape[:-1]) rows of shape[-1] values, each row a multiple of 64 bytes; the
+padding at a row's end stays zero.
 
 A Model is one program; its run() calls are serialised, and separate Models run concurrently.
 Closing a Device closes its Models first.
@@ -112,12 +112,15 @@ def _assign(specs: Sequence[Mapping], indices: Sequence[int], kind: str) -> list
 
 
 def _layout(name: str, shape: tuple[int, ...], size: int) -> tuple[int, int, int]:
-    """Rows, width and stride: SIZE bytes as rows of float16, one per index of shape[:-1]."""
+    """Rows, width and stride: SIZE bytes as rows of float16, one per index of shape[:-1].
+
+    A row is a multiple of 64 bytes, and SIZE the rows' bytes rounded up to a 16 KiB page.
+    """
     if not shape or min(shape) < 1:
         raise ValueError(f"{name}: shape {shape} is not a shape of one or more axes")
     rows, width = math.prod(shape[:-1]), shape[-1]
-    stride = size // rows
-    if size % rows or stride % 2 or stride < 2 * width:
+    stride = (2 * width + 63) & ~63
+    if not 0 <= size - rows * stride < 16384:
         raise ValueError(f"{name}: a {size}-byte buffer is not {rows} rows of {width} halves")
     return rows, width, stride
 

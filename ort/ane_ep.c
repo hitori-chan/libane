@@ -23,6 +23,7 @@
 #include <linux/openat2.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +75,8 @@ struct ep {
 };
 
 /* one of the node's inputs or outputs */
+#define ANE_PAGE 16384 /* a program's buffers are whole ones */
+
 struct io {
 	char *name;
 	int buf;      /* libane's input or output number */
@@ -416,9 +419,14 @@ static OrtStatus *find_buf(struct ane_nn *nn, bool out, const int64_t *index, si
 		    (long long)*index);
 }
 
-/* the buffer's SIZE bytes as one row of the last axis' halves for each index of the others */
+/*
+ * The buffer's SIZE bytes as one row of the last axis' halves for each index of the others. A row
+ * is a multiple of 64 bytes, and the driver's size the rows' rounded up to a 16 KiB page.
+ */
 static OrtStatus *io_layout(struct io *io, size_t size)
 {
+	size_t used;
+
 	io->rows = 1;
 	for (size_t d = 0; d < io->ndims; d++) {
 		if (io->dims[d] < 1)
@@ -428,8 +436,11 @@ static OrtStatus *io_layout(struct io *io, size_t size)
 			return fail(ORT_INVALID_GRAPH, "%s: too many rows", io->name);
 	}
 	io->width = (size_t)io->dims[io->ndims - 1];
-	io->stride = size / io->rows;
-	if (size % io->rows || io->stride % 2 || io->stride / 2 < io->width)
+	if (io->width > (SIZE_MAX - 63) / 2)
+		return fail(ORT_INVALID_GRAPH, "%s: the last axis is too long", io->name);
+	io->stride = (2 * io->width + 63) & ~(size_t)63;
+	if (__builtin_mul_overflow(io->rows, io->stride, &used) || used > size ||
+	    size - used >= ANE_PAGE)
 		return fail(ORT_INVALID_GRAPH,
 			    "%s: a %zu-byte buffer is not %zu rows of %zu halves", io->name, size,
 			    io->rows, io->width);

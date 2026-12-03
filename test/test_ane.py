@@ -60,14 +60,16 @@ class NoDevice(unittest.TestCase):
 
     def test_layout(self):
         self.assertEqual(ane._layout("x", (16, 32, 32), 16 * 32 * 64), (512, 32, 64))
-        self.assertEqual(ane._layout("x", (3,), 16384), (1, 3, 16384))
+        self.assertEqual(ane._layout("x", (3,), 16384), (1, 3, 64))
+        self.assertEqual(ane._layout("x", (16, 65, 65), 13 * 16384), (1040, 65, 192))
+        self.assertEqual(ane._layout("x", (1, 32, 59, 33), 15 * 16384), (1888, 33, 128))
         for shape, size, msg in [
             ((), 16384, "shape"),
             ((2, 0), 16384, "shape"),
             ((3, 7, 1000003), 16384, "rows"),
-            ((3, 4), 16384, "rows"),  # 16384 is not 3 rows
-            ((2, 9000), 16384, "rows"),  # a row holds 4096 halves
-            ((16384, 1), 3 * 16384, "rows"),  # rows of 3 bytes: a half would straddle two
+            ((2, 9000), 16384, "rows"),  # the rows do not fit
+            ((16, 32, 32), 3 * 16384, "rows"),  # a whole page is left over
+            ((257, 8), 16384, "rows"),  # 64 bytes too few
         ]:
             with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, msg):
                 ane._layout("x", shape, size)
