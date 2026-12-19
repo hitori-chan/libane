@@ -17,6 +17,7 @@
  * ep.AneExecutionProvider.timeout_ms (a run's, 3000 by default).
  */
 #define _GNU_SOURCE
+#include <arm_neon.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -583,6 +584,42 @@ static size_t elem_size(ONNXTensorElementDataType type)
 	return type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ? sizeof(float) : sizeof(_Float16);
 }
 
+/*
+ * float32 to float16 and back, 16 at a time: -O2 vectorizes no loop of a length known only at run
+ * time, and the engine's buffers are read and written in whole registers
+ */
+static void to_half(float16_t *out, const float *in, size_t n)
+{
+	size_t c = 0;
+
+	for (; c + 16 <= n; c += 16) {
+		const float32x4x4_t v = vld1q_f32_x4(in + c);
+		const float16x8x2_t h = { { vcvt_high_f16_f32(vcvt_f16_f32(v.val[0]), v.val[1]),
+					    vcvt_high_f16_f32(vcvt_f16_f32(v.val[2]), v.val[3]) } };
+
+		vst1q_f16_x2(out + c, h);
+	}
+	for (; c < n; c++)
+		out[c] = (float16_t)in[c];
+}
+
+static void to_float(float *out, const float16_t *in, size_t n)
+{
+	size_t c = 0;
+
+	for (; c + 16 <= n; c += 16) {
+		const float16x8x2_t h = vld1q_f16_x2(in + c);
+		const float32x4x4_t v = {
+			{ vcvt_f32_f16(vget_low_f16(h.val[0])), vcvt_high_f32_f16(h.val[0]),
+			  vcvt_f32_f16(vget_low_f16(h.val[1])), vcvt_high_f32_f16(h.val[1]) }
+		};
+
+		vst1q_f32_x4(out + c, v);
+	}
+	for (; c < n; c++)
+		out[c] = (float)in[c];
+}
+
 /* the fused node's input into IO's buffer, a row at a time */
 static OrtStatus *send_input(OrtKernelContext *ctx, const struct io *io)
 {
@@ -612,8 +649,7 @@ static OrtStatus *send_input(OrtKernelContext *ctx, const struct io *io)
 			memcpy(row, in, io->width * sizeof(*row));
 			continue;
 		}
-		for (size_t c = 0; c < io->width; c++)
-			row[c] = (_Float16)((const float *)in)[c];
+		to_half((float16_t *)row, (const float *)in, io->width);
 	}
 	return NULL;
 }
@@ -635,8 +671,7 @@ static OrtStatus *take_output(OrtKernelContext *ctx, const struct io *io)
 			memcpy(out, row, io->width * sizeof(*row));
 			continue;
 		}
-		for (size_t c = 0; c < io->width; c++)
-			((float *)out)[c] = (float)row[c];
+		to_float((float *)out, (const float16_t *)row, io->width);
 	}
 	return NULL;
 }
