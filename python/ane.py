@@ -165,7 +165,8 @@ class _Buf:
         self.shape = tuple(int(d) for d in spec["shape"])
         rows, width, stride = _layout(self.name, self.shape, size)
         raw = np.ctypeslib.as_array((ctypes.c_uint8 * size).from_address(ptr))
-        self._rows = raw.reshape(rows, stride)[:, : 2 * width].view(np.float16)
+        rows = raw[: rows * stride].reshape(rows, stride)  # the last page's end is no row
+        self._rows = rows[:, : 2 * width].view(np.float16)
 
     def write(self, a) -> None:
         a = np.asarray(a)

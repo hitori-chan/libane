@@ -74,6 +74,16 @@ class NoDevice(unittest.TestCase):
             with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, msg):
                 ane._layout("x", shape, size)
 
+    def test_rows_of_whole_pages(self):
+        """A buffer's last page may go on past its last row."""
+        raw = np.zeros(13 * 16384, np.uint8)
+        x = np.arange(16 * 65 * 65).reshape(16, 65, 65) % 1000
+        b = ane._Buf({"name": "x", "shape": x.shape}, raw.ctypes.data, raw.size)
+        b.write(x)
+        np.testing.assert_array_equal(b.read(), x)
+        np.testing.assert_array_equal(raw[:130].view(np.float16), x[0, 0])
+        np.testing.assert_array_equal(raw[192:322].view(np.float16), x[0, 1])
+
 
 class WithModel(unittest.TestCase):
     @classmethod
