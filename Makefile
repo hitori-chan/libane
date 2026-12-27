@@ -69,6 +69,10 @@ endif
 check-ort: $(ORT_EP)
 	ANE_ORT_EP=$(CURDIR)/$(ORT_EP) $(ORT_RUN) python3 test/test_ort.py $(MODELS)
 
+# make check-anecc: the compiler's programs in the simulator, and on the engine where there is one
+check-anecc: $(ORT_EP)
+	ANE_ORT_EP=$(CURDIR)/$(ORT_EP) $(ORT_RUN) python3 test/test_anecc.py
+
 lint:
 	clang-format --dry-run --Werror ane.c ane.h ane_internal.h test/test.c ort/ane_ep.c \
 	  macos/anehwx.m
@@ -96,4 +100,4 @@ install-ort: $(ORT_EP)
 clean:
 	rm -f *.o *.a *.so *.so.* *.pc test/test test/test-san ort/*.so
 
-.PHONY: all check ort check-ort lint install install-ort clean
+.PHONY: all check ort check-ort check-anecc lint install install-ort clean

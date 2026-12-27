@@ -6,7 +6,7 @@ The Apple Neural Engine (ANE) on Linux: a small C library over the `apple-ane` a
 
 - The M3 family's Neural Engine (H15) and a kernel with the `apple-ane` driver, which makes `/dev/accel/accelN`: my kernel fork ([hitori-chan/linux](https://github.com/hitori-chan/linux), branch `m3-wip`), packaged as `linux-asahi` r224 or later in [my package repository](https://github.com/hitori-chan/PKGBUILDs), with a device tree that gives the engine its own IOMMUs.
 - For an ordinary user: the driver's `user_programs` parameter (on by default), which lets a user load programs because the engine's memory access is confined to the caller's own buffers, and read-write access to the node (systemd's udev rules make accel nodes `0666`). Without the confinement, loading a program needs `CAP_SYS_ADMIN`.
-- A program: a `.hwx`, built on macOS by Apple's compiler from a CoreML model; [`anehwx`](#programs-anehwx) builds one. There is no open compiler.
+- A program: a `.hwx`. [`anecc`](#programs-from-onnx-anecc) compiles ONNX models to programs here; [`anehwx`](#programs-from-coreml-anehwx) has Apple's compiler build one from a CoreML model on macOS.
 - To build: a C compiler, `make` and the kernel's uAPI headers (`linux-api-headers`); numpy for the Python wrapper; ONNX Runtime's C headers (1.24 or later) for the provider.
 
 ## Build and install
@@ -16,7 +16,7 @@ $ make
 # make install PREFIX=/usr
 ```
 
-This installs `libane.so.0`, `libane.a`, the header `ane.h` and `libane.pc`. The Python wrapper is one file, `python/ane.py`: copy it onto Python's path. The Arch packages are `libane`, `python-ane` and `onnxruntime-ep-ane`.
+This installs `libane.so.0`, `libane.a`, the header `ane.h` and `libane.pc`. The Python modules are the wrapper `python/ane.py` and the compiler `python/anecc/`: copy them onto Python's path. The Arch packages are `libane`, `python-ane` and `onnxruntime-ep-ane`.
 
 ## C
 
@@ -97,7 +97,40 @@ The names pair with the procedure's inputs and outputs in the order of their ind
 
 Several `Model`s can share one `ane.Device()`. A `Model`'s runs are serialised; separate `Model`s run concurrently. `$ANE_LIB` names the shared library when it is not installed or beside `python/`.
 
-## Programs: anehwx
+## Programs from ONNX: anecc
+
+`anecc` compiles an ONNX model for the M3 family's engine (H15), with no macOS. It needs Python's `onnx`.
+
+```sh
+$ python3 -m anecc net.onnx net-ane.onnx
+$ python3 -m anecc -v net.onnx net-ane.onnx   # where each node goes, and why
+$ python3 -m anecc -a net.onnx net-ane.onnx   # all the engine can do, where the CPU is faster too
+```
+
+The result is an ONNX model whose `EPContext` nodes hold the programs, for the [provider](#onnx-runtime); every other node stays for ONNX Runtime's CPU. In Python: `model, report = anecc.convert(onnx.load("net.onnx"))`.
+
+The engine takes, for one item a batch (an open batch size becomes 1) and shapes known in advance:
+
+- `Conv` with a square odd kernel up to 7, stride 1 or 2, pads up to half the kernel, one group or depthwise; the `BatchNormalization` and the `Relu` or `Clip` after it go with it.
+- `Add`, `Sub`, `Mul`, `Max` and `Min` of two tensors of one shape; `Relu` and `Clip`.
+- `MaxPool` and `AveragePool` with a window up to 5 and a stride up to 2, the unit's own limits; an average of a whole 3×3, 5×5 or 7×7 image, `GlobalAveragePool` too.
+- `Concat` of channels, which costs nothing where its parts are made by the engine.
+
+It computes in float16. A program goes to the engine only where that takes less time than ONNX Runtime's CPU, by a rule measured on an M3 Max (`anecc/cost.py`): a call costs about 1 ms, so whole networks and large convolutions pay, a small layer alone does not. One with more weights than the driver takes at once (32 MiB) becomes several.
+
+On an M3 Max, a call through ONNX Runtime against its CPU provider, with the machine quiet and with the memory and the fabric held up by another load, and the largest error as a part of the answer's range:
+
+| Network (ONNX model zoo) | CPU | Engine, quiet | Engine, held up | Error |
+|---|---|---|---|---|
+| ResNet-18 v1 | 9.2 ms | 2.1 ms | 1.8 ms | 0.13 % |
+| SqueezeNet 1.1 | 2.2 ms | 1.7 ms | 1.2 ms | 0.12 % |
+| super-resolution-10 | 13.5 ms | 8.2 ms | 3.2 ms | 0.08 % |
+
+These are medians; five blocks of calls spread by up to 0.1 ms, SqueezeNet's on the CPU and on a quiet engine by 0.7 and 0.4 ms.
+
+`anecc.engine` writes a program from steps, without ONNX.
+
+## Programs from CoreML: anehwx
 
 `macos/anehwx.m` compiles a CoreML model for the engine on macOS, as an ordinary user, with no change to the system:
 
@@ -147,6 +180,7 @@ $ make check MODELS="conv16 net3"
 $ make check SAN=1 MODELS=conv16
 $ make check-ort MODELS="out ..."
 $ make check-ort SAN=1 MODELS="out ..."
+$ make check-anecc
 $ make lint
 ```
 
@@ -159,6 +193,8 @@ A model directory holds a `model.hwx` and its `model.json`. `make check` runs th
 - runs from several threads at once.
 
 `make check-ort` tests the provider through `onnxruntime`'s and `onnx`'s Python packages. On each model directory with one input and one output that also holds `anehwx`'s `in.bin` and `out-ane.bin`, each output must equal CoreML's on the engine: the program beside the model and in it, `float16` inputs and outputs, a model from memory, 50 sessions that leak no descriptor, and four threads. On the first model directory, broken models must be refused: a program path that is absolute, holds `..` or leads out of the directory through a symlink, a FIFO, a buffer index the program has not, more inputs than the program's, an omitted input, a bad `timeout_ms` and `ep.context_enable`.
+
+`make check-anecc` converts networks made in the test with `anecc` and compares them with ONNX Runtime's CPU: in a simulator of the programs (`test/anesim.py`), which needs no engine, and on the engine through the provider.
 
 `SAN=1` builds the C tests as `test/test-san` and the provider as `ort/libonnxruntime_ane-san.so`, with AddressSanitizer and UBSan. `make lint` runs clang-format, clang-tidy (`.clang-tidy`; the provider's only where `ORT_INC` holds ONNX Runtime's headers), `ruff format` and `ruff check` (`ruff.toml`).
 
