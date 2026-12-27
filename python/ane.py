@@ -35,7 +35,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import numpy.typing as npt
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["META_FORMAT", "AneError", "Device", "Model"]
 META_FORMAT = "ane-meta-1"
 
